@@ -26,8 +26,9 @@ from utils.helper import (
     split_image_model,
 )
 from utils.image_models import (
-    ImageModelParameterError, is_gpt_image_25_model, is_web_auto_image_model,
-    is_web_image_26_model, validate_image_options, validate_web_image_26_request_options,
+    ImageModelParameterError, apply_transparent_background, is_gpt_image_25_model,
+    is_web_auto_image_model, is_web_image_26_model, validate_image_options,
+    validate_web_image_26_request_options,
 )
 from utils.image_tokens import count_image_content_tokens, sum_token_usages
 from utils.image_format import inspect_image
@@ -407,6 +408,7 @@ class ConversationRequest:
     output_format: str | None = None
     frame_count: int | None = None
     frame_duration_ms: int | None = None
+    background: str | None = None
     base_url: str | None = None
     message_as_error: bool = False
     progress_callback: Any = None  # Callable[[str], None] | None
@@ -414,11 +416,15 @@ class ConversationRequest:
     def __post_init__(self) -> None:
         normalized = validate_image_request_parameters(self.model, {
             "output_format": self.output_format, "frame_count": self.frame_count,
-            "frame_duration_ms": self.frame_duration_ms,
+            "frame_duration_ms": self.frame_duration_ms, "background": self.background,
         })
         self.output_format = normalized.get("output_format")
         self.frame_count = normalized.get("frame_count")
         self.frame_duration_ms = normalized.get("frame_duration_ms")
+        self.background = normalized.get("background")
+        # 网页协议没有 background 字段，透明底只能靠提示词表达。
+        # validate 已确认本通道能出透明图，这里把它翻成提示词要求。
+        self.prompt = apply_transparent_background(self.prompt, self.background)
         if self.output_format == "gif" and self.images:
             validate_gif_reference_images(base64.b64decode(image) for image in self.images)
         try:

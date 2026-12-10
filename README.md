@@ -17,6 +17,10 @@
 
 ## 快速开始
 
+### v0.17.1：网页 Image 2.6 透明底真正可用
+
+网页 2.6 通道没有 `background` 原生字段，但模型能按提示词出真透明图。本版把 `background="transparent"` 翻译成提示词要求后继续出图，不再返回 400；`auto` / `opaque` 作为无损兼容值接受。实测同一模型同尺寸仅改提示词即可切换透明与不透明（RGBA PNG，alpha=0 占 60–88%）。详见 [v0.17.1 发布说明](./docs/releases/v0.17.1.md)，能力边界见 [网页接入说明](./docs/image26-web-integration.zh-CN.md)。镜像：`ghcr.io/fujunchao/chatgpt2api:0.17.1`。
+
 ### v0.17.0：网页 Image 2.6 GIF（实验）
 
 三个网页 2.6 入口现在接受 `output_format="gif"`，支持文生动画和静态参考图动画化。网页工作台可选择“GIF（实验）”，播放、下载、历史复用和任务恢复均保留原动画。通过提示词请求动画，真实结果必须是可完整解码的多帧 GIF；具体账号权限、帧数和尺寸以上游返回为准。

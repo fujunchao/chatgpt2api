@@ -138,6 +138,7 @@ class ImageTaskService:
         output_format: str | None = None,
         frame_count: int | None = None,
         frame_duration_ms: int | None = None,
+        background: str | None = None,
         base_url: str = "",
     ) -> dict[str, Any]:
         payload = {
@@ -149,6 +150,7 @@ class ImageTaskService:
             "output_format": output_format,
             "frame_count": frame_count,
             "frame_duration_ms": frame_duration_ms,
+            "background": background,
             "response_format": "url",
             "base_url": base_url,
         }
@@ -166,6 +168,7 @@ class ImageTaskService:
         output_format: str | None = None,
         frame_count: int | None = None,
         frame_duration_ms: int | None = None,
+        background: str | None = None,
         base_url: str = "",
         images: list[tuple[bytes, str, str]] | None = None,
         masks: list[tuple[bytes, str, str]] | None = None,
@@ -181,6 +184,7 @@ class ImageTaskService:
             "output_format": output_format,
             "frame_count": frame_count,
             "frame_duration_ms": frame_duration_ms,
+            "background": background,
             "response_format": "url",
             "base_url": base_url,
         }

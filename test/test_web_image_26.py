@@ -17,6 +17,17 @@ from services.image_task_service import ImageTaskService
 from test.test_free_web_image import HEADERS, FixtureResponse, FixtureSession, WebImageFixture
 
 
+def _all_strings(node):
+    """递归收集 JSON 里的所有字符串，用来在任意嵌套层里找提示词。"""
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, dict):
+        return [text for value in node.values() for text in _all_strings(value)]
+    if isinstance(node, list):
+        return [text for value in node for text in _all_strings(value)]
+    return []
+
+
 class WebImageResumeFixture(WebImageFixture):
     def enable_resume_poll_fixture(self):
         self.enable_fixture_upstream()
@@ -363,6 +374,101 @@ class WebImage26Tests(WebImageResumeFixture):
                 self.assertEqual(base64.b64decode(response.json()["data"][0]["b64_json"]), self.image)
                 self.assertEqual([item["json"]["model"] for item in self.requests], ["gpt-image-2.6-sunburst", "gpt-image-2.6-sunburst"])
                 self.assertTrue(all("output_format" not in item["json"] for item in self.requests))
+
+    def test_background_auto_and_opaque_are_accepted_as_noops(self):
+        """background=auto/opaque 不要求本通道未具备的能力，客户端不该因此拿 400。
+
+        事故：DSH 的 dsh-image-gen 会按 OpenAI Images 语义发送 background，
+        网页 2.6 一律回 400「尚不支持原生参数 background」，整次生成失败。
+        本通道只产出不透明 PNG，所以 auto/opaque 是零成本兼容值。
+        """
+        self.enable_fixture_upstream()
+        for background in ("auto", "opaque", " OPAQUE "):
+            for path, extra in (("generations", {}), ("edits", {"files": {"image": ("reference.png", self.image, "image/png")}})):
+                with self.subTest(background=background, path=path):
+                    self.requests.clear()
+                    self.accounts.update_account("fixture-web-free", {"quota": 3, "status": "正常"})
+                    if path == "generations":
+                        response = self.client.post("/v1/images/generations", headers=HEADERS, json={
+                            "model": "gpt-image-2.6-flare", "prompt": "fixture", "background": background,
+                        })
+                    else:
+                        response = self.client.post("/v1/images/edits", headers=HEADERS, data={
+                            "model": "gpt-image-2.6-flare", "prompt": "fixture", "background": background,
+                        }, files=extra["files"])
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(base64.b64decode(response.json()["data"][0]["b64_json"]), self.image)
+                    # 兼容值只被接受，绝不作为网页原生控制透传。
+                    # edits 路径的上游请求里还混有图片上传等非 JSON 条目，只看 JSON 体。
+                    payloads = [item["json"] for item in self.requests if isinstance(item.get("json"), dict)]
+                    self.assertTrue(payloads, "应当真的向上游发出请求")
+                    self.assertTrue(all("background" not in json_body for json_body in payloads))
+
+    def test_background_transparent_is_honored_through_the_prompt(self):
+        """background=transparent 必须真的兑现。
+
+        本通道没有 background 原生字段，但模型认识提示词——实测同一模型同一尺寸，
+        提示词写透明即产出 RGBA PNG（alpha=0 占 60-88%）。所以正确行为是把它翻成
+        提示词要求继续出图，而不是 400 拒绝（更不是干丢参数让用户拿到不透明图）。
+        """
+        self.enable_fixture_upstream()
+        for path in ("generations", "edits"):
+            with self.subTest(path=path):
+                self.requests.clear()
+                self.accounts.update_account("fixture-web-free", {"quota": 3, "status": "正常"})
+                if path == "generations":
+                    response = self.client.post("/v1/images/generations", headers=HEADERS, json={
+                        "model": "gpt-image-2.6-flare", "prompt": "一只橘猫", "background": "transparent",
+                    })
+                else:
+                    response = self.client.post("/v1/images/edits", headers=HEADERS, data={
+                        "model": "gpt-image-2.6-flare", "prompt": "一只橘猫", "background": "transparent",
+                    }, files={"image": ("reference.png", self.image, "image/png")})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(base64.b64decode(response.json()["data"][0]["b64_json"]), self.image)
+                # 透明要求必须以提示词形式进到上游请求里；background 本身不能作为原生字段透传。
+                payloads = [item["json"] for item in self.requests if isinstance(item.get("json"), dict)]
+                self.assertTrue(payloads, "应当真的向上游发出请求")
+                prompts = [json.dumps(json_body, ensure_ascii=False) for json_body in payloads]
+                self.assertTrue(any("透明背景" in text for text in prompts), "透明要求必须写进提示词")
+                self.assertTrue(all("background" not in json_body for json_body in payloads))
+
+    def test_background_transparent_is_not_duplicated_when_prompt_already_says_it(self):
+        """提示词里已有透明意图时不要再堆一遍，重复指令会带偏模型。"""
+        self.enable_fixture_upstream()
+        self.requests.clear()
+        prompt = "一只橘猫，透明背景，只保留主体"
+        response = self.client.post("/v1/images/generations", headers=HEADERS, json={
+            "model": "gpt-image-2.6-flare", "prompt": prompt, "background": "transparent",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        # 提示词嵌在上游 messages[].content.parts[] 里，递归收集所有字符串再比对。
+        texts = []
+        for item in self.requests:
+            payload = item.get("json")
+            if isinstance(payload, dict):
+                texts.extend(_all_strings(payload))
+        joined = "\n".join(texts)
+        self.assertIn("透明背景", joined, "透明意图必须仍然传达给模型")
+        # 提示词会随 prepare / conversation 两个阶段各发一次，所以不数次数；
+        # 关键是"没有追加我们那段补充说明"——否则说明去重失效了。
+        self.assertNotIn("不要任何背景", joined, "已有透明意图时不该再追加补充说明")
+
+    def test_unsupported_output_formats_explain_the_png_only_pipeline(self):
+        """JPEG/WebP 是做不到的主动选择，提示语要给出 PNG 这条唯一出路。"""
+        self.enable_fixture_upstream()
+        for output_format in ("jpeg", "webp", "svg"):
+            with self.subTest(output_format=output_format):
+                self.requests.clear()
+                response = self.client.post("/v1/images/generations", headers=HEADERS, json={
+                    "model": "gpt-image-2.6-flare", "prompt": "fixture", "output_format": output_format,
+                })
+                self.assertEqual(response.status_code, 400, response.text)
+                error = response.json()["error"]
+                self.assertEqual(error["param"], "output_format")
+                self.assertEqual(error["code"], "unsupported_parameter")
+                self.assertIn("只输出 PNG", error["message"])
+                self.assertEqual(self.requests, [])
 
     def test_edit_rejects_native_controls_before_decoding_or_uploading(self):
         self.enable_fixture_upstream()
